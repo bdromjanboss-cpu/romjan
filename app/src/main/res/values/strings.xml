@@ -1,0 +1,18 @@
+<resources>
+    <string name="app_name">BD Live Voice Reader</string>
+    <string name="app_tagline">আপনার ইউটিউব লাইভের স্মার্ট সহকারী</string>
+    <string name="notification_channel_name">লাইভ ভয়েস রিডার</string>
+    <string name="notification_channel_desc">ব্যাকগ্রাউন্ডে ইউটিউব লাইভ কমেন্ট পড়ছে</string>
+    <string name="notification_title_default">BD Live Voice Reader</string>
+    <string name="action_pause">বিরতি</string>
+    <string name="action_resume">চালু</string>
+    <string name="action_stop">বন্ধ</string>
+    <string name="ai_requires_firebase_notice">AI অনুবাদ ও সারসংক্ষেপের জন্য Firebase প্রয়োজন — বর্তমানে নমুনা ফলাফল দেখানো হচ্ছে</string>
+    <string name="nav_dashboard">ড্যাশবোর্ড</string>
+    <string name="nav_voice">ভয়েস</string>
+    <string name="nav_history">হিস্ট্রি</string>
+    <string name="nav_settings">সেটিংস</string>
+    <string name="welcome_title">স্বাগতম!</string>
+    <string name="welcome_subtitle">ইউটিউব লাইভের প্রতিটি কমেন্ট স্বাভাবিকভাবে শুনে নিন—এমনকি ফোন লক থাকলেও।</string>
+    <string name="welcome_cta">শুরু করুন</string>
+</resources>

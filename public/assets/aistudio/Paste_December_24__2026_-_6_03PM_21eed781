@@ -1,0 +1,1119 @@
+================================================================================
+PROJECT: BD LIVE VOICE READER (Production-Ready Android App)
+PURPOSE: Real-time YouTube Live Chat Comment Reader with Auto-Translation &
+         Natural Bengali TTS (Text-to-Speech) + Background Foreground Service.
+TECH STACK: Flutter (Dart), Firebase Cloud Functions (Node.js/TypeScript),
+            YouTube Data API v3, Google OAuth 2.0, Google Cloud Translation API.
+================================================================================
+
+--------------------------------------------------------------------------------
+1. COMPLETE PROJECT STRUCTURE
+--------------------------------------------------------------------------------
+bd_live_voice_reader/
+├── android/
+│   └── app/src/main/
+│       └── AndroidManifest.xml
+├── backend/ (Firebase Cloud Functions)
+│   ├── package.json
+│   └── index.js
+├── lib/
+│   ├── main.dart
+│   ├── models/
+│   │   └── chat_comment.dart
+│   ├── services/
+│   │   ├── api_service.dart
+│   │   ├── tts_service.dart
+│   │   └── foreground_service.dart
+│   ├── providers/
+│   │   └── app_provider.dart
+│   └── screens/
+│       ├── splash_screen.dart
+│       ├── welcome_screen.dart
+│       ├── dashboard_screen.dart
+│       ├── voice_settings_screen.dart
+│       ├── comment_history_screen.dart
+│       ├── app_settings_screen.dart
+│       └── help_screen.dart
+└── pubspec.yaml
+
+--------------------------------------------------------------------------------
+2. PUBSPEC.YAML (Dependencies)
+--------------------------------------------------------------------------------
+name: bd_live_voice_reader
+description: "আপনার ইউটিউব লাইভের স্মার্ট সহকারী"
+publish_to: 'none'
+version: 1.0.0+1
+
+environment:
+  sdk: '>=3.2.0 <4.0.0'
+
+dependencies:
+  flutter:
+    sdk: flutter
+  provider: ^6.1.2
+  google_sign_in: ^6.2.1
+  http: ^1.2.1
+  flutter_tts: ^4.0.2
+  flutter_foreground_task: ^6.1.3
+  shared_preferences: ^2.2.3
+  permission_handler: ^11.3.1
+  audio_session: ^0.1.19
+  intl: ^0.19.0
+
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+  flutter_lints: ^3.0.0
+
+flutter:
+  uses-material-design: true
+
+--------------------------------------------------------------------------------
+3. ANDROID MANIFEST (android/app/src/main/AndroidManifest.xml)
+--------------------------------------------------------------------------------
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK" />
+    <uses-permission android:name="android.permission.WAKE_LOCK" />
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <uses-permission android:name="android.permission.BLUETOOTH" />
+    <uses-permission android:name="android.permission.BLUETOOTH_CONNECT" />
+    <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
+
+    <queries>
+        <intent>
+            <action android:name="android.intent.action.TTS_SERVICE" />
+        </intent>
+    </queries>
+
+    <application
+        android:label="BD Live Voice Reader"
+        android:name="${applicationName}"
+        android:icon="@mipmap/ic_launcher">
+        <activity
+            android:name=".MainActivity"
+            android:exported="true"
+            android:launchMode="singleTop"
+            android:theme="@style/LaunchTheme"
+            android:configChanges="orientation|keyboardHidden|keyboard|screenSize|smallestScreenSize|locale|layoutDirection|fontScale|screenLayout|density|uiMode"
+            android:hardwareAccelerated="true"
+            android:windowSoftInputMode="adjustResize">
+            <meta-data
+                android:name="io.flutter.embedding.android.NormalTheme"
+                android:resource="@style/NormalTheme" />
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+
+        <!-- Foreground Service for Background Reading -->
+        <service
+            android:name="com.pravera.flutter_foreground_task.service.ForegroundService"
+            android:foregroundServiceType="mediaPlayback"
+            android:exported="false" />
+
+        <meta-data
+            android:name="flutterEmbedding"
+            android:value="2" />
+    </application>
+</manifest>
+
+--------------------------------------------------------------------------------
+4. SECURE BACKEND: FIREBASE CLOUD FUNCTIONS (backend/package.json & index.js)
+--------------------------------------------------------------------------------
+// --- backend/package.json ---
+{
+  "name": "bd-live-voice-reader-backend",
+  "engines": { "node": "20" },
+  "main": "index.js",
+  "dependencies": {
+    "firebase-admin": "^12.0.0",
+    "firebase-functions": "^5.0.0",
+    "googleapis": "^134.0.0",
+    "@google-cloud/translate": "^8.1.0",
+    "cors": "^2.8.5"
+  }
+}
+
+// --- backend/index.js ---
+const functions = require("firebase-functions");
+const admin = require("firebase-admin");
+const { google } = require("googleapis");
+const { v2: Translate } = require("@google-cloud/translate");
+const cors = require("cors")({ origin: true });
+
+admin.initializeApp();
+
+// API keys & secrets MUST be set via Firebase Functions Config/Secrets (Never hardcoded)
+// firebase functions:secrets:set GOOGLE_TRANSLATE_API_KEY
+const translate = new Translate.Translate();
+
+/**
+ * 1. Detect Active YouTube Live Stream & Get liveChatId
+ * Expects Authorization Header: Bearer <Google_OAuth_Access_Token>
+ */
+exports.getActiveLiveStream = functions.https.onRequest((req, res) => {
+  cors(req, res, async () => {
+    try {
+      const authHeader = req.headers.authorization;
+      if (!authHeader || !authHeader.startsWith("Bearer ")) {
+        return res.status(401).json({ error: "Missing OAuth access token" });
+      }
+      const accessToken = authHeader.split(" ")[1];
+
+      const oauth2Client = new google.auth.OAuth2();
+      oauth2Client.setCredentials({ access_token: accessToken });
+
+      const youtube = google.youtube({ version: "v3", auth: oauth2Client });
+
+      // Get channel info
+      const channelRes = await youtube.channels.list({
+        part: ["snippet"],
+        mine: true,
+      });
+
+      const channel = channelRes.data.items?.[0];
+      if (!channel) {
+        return res.status(404).json({ error: "No YouTube channel found" });
+      }
+
+      // Find active live broadcast
+      const liveRes = await youtube.liveBroadcasts.list({
+        part: ["snippet", "status"],
+        broadcastStatus: "active",
+        broadcastType: "all",
+      });
+
+      const activeStream = liveRes.data.items?.[0];
+      return res.json({
+        connected: true,
+        channelName: channel.snippet.title,
+        channelAvatar: channel.snippet.thumbnails?.default?.url || "",
+        isLive: !!activeStream,
+        liveTitle: activeStream?.snippet?.title || null,
+        liveChatId: activeStream?.snippet?.liveChatId || null,
+      });
+    } catch (err) {
+      console.error("getActiveLiveStream error:", err);
+      return res.status(500).json({ error: err.message });
+    }
+  });
+});
+
+/**
+ * 2. Poll Live Chat Messages + Auto-Detect Language + Translate to Bengali
+ */
+exports.getLiveChatComments = functions.https.onRequest((req, res) => {
+  cors(req, res, async () => {
+    try {
+      const authHeader = req.headers.authorization;
+      if (!authHeader || !authHeader.startsWith("Bearer ")) {
+        return res.status(401).json({ error: "Missing OAuth access token" });
+      }
+      const accessToken = authHeader.split(" ")[1];
+      const { liveChatId, pageToken, targetLang = "bn", shouldTranslate = true } = req.body;
+
+      if (!liveChatId) {
+        return res.status(400).json({ error: "liveChatId is required" });
+      }
+
+      const oauth2Client = new google.auth.OAuth2();
+      oauth2Client.setCredentials({ access_token: accessToken });
+      const youtube = google.youtube({ version: "v3", auth: oauth2Client });
+
+      const chatRes = await youtube.liveChatMessages.list({
+        liveChatId,
+        part: ["id", "snippet", "authorDetails"],
+        pageToken: pageToken || undefined,
+      });
+
+      const items = chatRes.data.items || [];
+      const processed = [];
+
+      for (const item of items) {
+        const snippet = item.snippet;
+        const author = item.authorDetails;
+        const type = snippet.type;
+
+        let rawMessage = "";
+        let isSuperChat = false;
+        let isMembership = false;
+
+        if (type === "textMessageEvent") {
+          rawMessage = snippet.textMessageDetails?.messageText || "";
+        } else if (type === "superChatEvent") {
+          isSuperChat = true;
+          rawMessage = snippet.superChatDetails?.userComment || "";
+        } else if (type === "newSponsorEvent") {
+          isMembership = true;
+          rawMessage = "নতুন মেম্বারশিপ নিয়েছেন";
+        } else {
+          continue; // Ignore unsupported message types
+        }
+
+        if (!rawMessage.trim() && !isSuperChat && !isMembership) continue;
+
+        let translatedMessage = rawMessage;
+        let detectedLang = "unknown";
+
+        if (shouldTranslate && rawMessage.trim().length > 0 && targetLang === "bn") {
+          try {
+            const [detection] = await translate.detect(rawMessage);
+            detectedLang = Array.isArray(detection) ? detection[0].language : detection.language;
+
+            if (detectedLang !== "bn") {
+              const [translation] = await translate.translate(rawMessage, "bn");
+              translatedMessage = translation;
+            }
+          } catch (tErr) {
+            console.warn("Translation fallback to original:", tErr.message);
+            translatedMessage = rawMessage;
+          }
+        }
+
+        processed.push({
+          id: item.id,
+          authorName: author?.displayName || "Unknown",
+          authorAvatar: author?.profileImageUrl || "",
+          originalMessage: rawMessage,
+          translatedMessage,
+          detectedLang,
+          isSuperChat,
+          isMembership,
+          superChatAmount: isSuperChat ? snippet.superChatDetails?.amountDisplayString : null,
+          publishedAt: snippet.publishedAt,
+        });
+      }
+
+      return res.json({
+        nextPageToken: chatRes.data.nextPageToken,
+        pollingIntervalMillis: chatRes.data.pollingIntervalMillis || 5000,
+        comments: processed,
+      });
+    } catch (err) {
+      console.error("getLiveChatComments error:", err);
+      return res.status(500).json({ error: err.message });
+    }
+  });
+});
+
+--------------------------------------------------------------------------------
+5. FLUTTER FRONTEND: COMPLETE SINGLE-FILE IMPLEMENTATION (lib/main.dart)
+--------------------------------------------------------------------------------
+import 'dart:async';
+import 'dart:convert';
+import 'package:flutter/material.dart';
+import 'package:provider/provider.dart';
+import 'package:google_sign_in/google_sign_in.dart';
+import 'package:http/http.dart' as http;
+import 'package:flutter_tts/flutter_tts.dart';
+import 'package:flutter_foreground_task/flutter_foreground_task.dart';
+import 'package:permission_handler/permission_handler.dart';
+import 'package:audio_session/audio_session.dart';
+import 'package:intl/intl.dart';
+
+// Replace with your deployed Firebase Cloud Functions base URL
+const String BACKEND_BASE_URL =
+    'https://YOUR_REGION-YOUR_PROJECT_ID.cloudfunctions.net';
+
+void main() {
+  WidgetsFlutterBinding.ensureInitialized();
+  runApp(
+    ChangeNotifierProvider(
+      create: (_) => LiveReaderProvider(),
+      child: const BDLiveVoiceReaderApp(),
+    ),
+  );
+}
+
+// ============================================================================
+// THEME & APP ROOT (Dark Navy + Green Accent + White Text)
+// ============================================================================
+class BDLiveVoiceReaderApp extends StatelessWidget {
+  const BDLiveVoiceReaderApp({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    return MaterialApp(
+      title: 'BD LIVE VOICE READER',
+      debugShowCheckedModeBanner: false,
+      theme: ThemeData.dark().copyWith(
+        scaffoldBackgroundColor: const Color(0xFF0A1128), // Dark Navy
+        primaryColor: const Color(0xFF00C853), // Green Accent
+        cardColor: const Color(0xFF131D3B),
+        colorScheme: const ColorScheme.dark(
+          primary: Color(0xFF00C853),
+          secondary: Color(0xFF00E676),
+          surface: Color(0xFF131D3B),
+        ),
+        appBarTheme: const AppBarTheme(
+          backgroundColor: Color(0xFF0A1128),
+          elevation: 0,
+        ),
+      ),
+      home: const SplashScreen(),
+    );
+  }
+}
+
+// ============================================================================
+// DATA MODEL
+// ============================================================================
+class ChatComment {
+  final String id;
+  final String authorName;
+  final String originalMessage;
+  final String translatedMessage;
+  final String detectedLang;
+  final bool isSuperChat;
+  final bool isMembership;
+  final String? superChatAmount;
+  final DateTime receivedAt;
+  String status; // 'Pending', 'Speaking', 'Read', 'Skipped'
+
+  ChatComment({
+    required this.id,
+    required this.authorName,
+    required this.originalMessage,
+    required this.translatedMessage,
+    required this.detectedLang,
+    this.isSuperChat = false,
+    this.isMembership = false,
+    this.superChatAmount,
+    required this.receivedAt,
+    this.status = 'Pending',
+  });
+
+  factory ChatComment.fromJson(Map<String, dynamic> json) {
+    return ChatComment(
+      id: json['id'] ?? '',
+      authorName: json['authorName'] ?? 'অজানা',
+      originalMessage: json['originalMessage'] ?? '',
+      translatedMessage: json['translatedMessage'] ?? json['originalMessage'] ?? '',
+      detectedLang: json['detectedLang'] ?? 'unknown',
+      isSuperChat: json['isSuperChat'] ?? false,
+      isMembership: json['isMembership'] ?? false,
+      superChatAmount: json['superChatAmount'],
+      receivedAt: DateTime.tryParse(json['publishedAt'] ?? '') ?? DateTime.now(),
+    );
+  }
+}
+
+// ============================================================================
+// STATE MANAGEMENT & CORE LOGIC (OAuth + Polling + TTS Queue + Filters)
+// ============================================================================
+class LiveReaderProvider extends ChangeNotifier {
+  final GoogleSignIn _googleSignIn = GoogleSignIn(
+    scopes: [
+      'email',
+      'https://www.googleapis.com/auth/youtube.readonly',
+    ],
+  );
+  final FlutterTts _tts = FlutterTts();
+
+  // Connection & Channel State
+  bool isConnected = false;
+  bool isLoading = false;
+  String? accessToken;
+  String channelName = '';
+  String channelAvatar = '';
+  bool isLive = false;
+  String? liveTitle;
+  String? liveChatId;
+  String statusMessage = 'সংযুক্ত নয়';
+
+  // Reader State
+  bool isReading = false;
+  bool isPaused = false;
+  String? _nextPageToken;
+  Timer? _pollTimer;
+  final Set<String> _processedIds = {};
+  final List<ChatComment> _queue = [];
+  final List<ChatComment> history = [];
+  ChatComment? currentSpeaking;
+  ChatComment? lastSpoken;
+  bool _isSpeakingNow = false;
+  int receivedCount = 0;
+  int readCount = 0;
+
+  // Voice Settings
+  String outputLanguage = 'bn-BD'; // bn-BD, en-US, hi-IN, original
+  bool translateToBengali = true;
+  double speechRate = 0.50;
+  double pitch = 1.0;
+  double volume = 1.0;
+
+  // Smart Filters & Additional Settings
+  bool skipDuplicates = true;
+  bool readSuperChats = true;
+  bool readSuperChatsOnly = false;
+  bool readMemberships = true;
+  bool autoStartOnLive = false;
+  List<String> blockedWords = [];
+  List<String> blockedUsers = [];
+  String? _lastMessageText;
+
+  LiveReaderProvider() {
+    _initTts();
+    _initAudioSession();
+  }
+
+  Future<void> _initAudioSession() async {
+    final session = await AudioSession.instance;
+    await session.configure(const AudioSessionConfiguration.speech());
+  }
+
+  Future<void> _initTts() async {
+    await _tts.setLanguage(outputLanguage);
+    await _tts.setSpeechRate(speechRate);
+    await _tts.setPitch(pitch);
+    await _tts.setVolume(volume);
+    await _tts.awaitSpeakCompletion(true);
+
+    _tts.setCompletionHandler(() {
+      _isSpeakingNow = false;
+      if (currentSpeaking != null) {
+        currentSpeaking!.status = 'Read';
+        lastSpoken = currentSpeaking;
+        readCount++;
+        currentSpeaking = null;
+      }
+      notifyListeners();
+      _processNextInQueue();
+    });
+
+    _tts.setErrorHandler((msg) {
+      _isSpeakingNow = false;
+      notifyListeners();
+      _processNextInQueue();
+    });
+  }
+
+  Future<void> connectYouTube() async {
+    isLoading = true;
+    statusMessage = 'গুগল সাইন-ইন চলছে...';
+    notifyListeners();
+
+    try {
+      final account = await _googleSignIn.signIn();
+      if (account == null) {
+        isLoading = false;
+        statusMessage = 'সাইন-ইন বাতিল করা হয়েছে';
+        notifyListeners();
+        return;
+      }
+
+      final auth = await account.authentication;
+      accessToken = auth.accessToken;
+      if (accessToken == null) throw Exception('Access token পাওয়া যায়নি');
+
+      await detectActiveLiveStream();
+    } catch (e) {
+      isConnected = false;
+      statusMessage = 'সংযোগ ব্যর্থ: $e';
+    } finally {
+      isLoading = false;
+      notifyListeners();
+    }
+  }
+
+  Future<void> detectActiveLiveStream() async {
+    if (accessToken == null) return;
+    final res = await http.post(
+      Uri.parse('$BACKEND_BASE_URL/getActiveLiveStream'),
+      headers: {
+        'Authorization': 'Bearer $accessToken',
+        'Content-Type': 'application/json',
+      },
+    );
+
+    if (res.statusCode == 200) {
+      final data = jsonDecode(res.body);
+      isConnected = true;
+      channelName = data['channelName'] ?? '';
+      channelAvatar = data['channelAvatar'] ?? '';
+      isLive = data['isLive'] ?? false;
+      liveTitle = data['liveTitle'];
+      liveChatId = data['liveChatId'];
+      statusMessage = isLive ? 'লাইভ চলছে!' : 'কোনো সক্রিয় লাইভ পাওয়া যায়নি';
+      if (isLive && autoStartOnLive && !isReading) {
+        startReading();
+      }
+    } else {
+      throw Exception('সার্ভার ত্রুটি (${res.statusCode})');
+    }
+    notifyListeners();
+  }
+
+  Future<void> startReading() async {
+    if (!isConnected || liveChatId == null) {
+      statusMessage = 'প্রথমে একটি সক্রিয় লাইভ স্ট্রিম সংযুক্ত করুন';
+      notifyListeners();
+      return;
+    }
+
+    await Permission.notification.request();
+    isReading = true;
+    isPaused = false;
+    statusMessage = 'কমেন্ট পড়া চলছে...';
+    notifyListeners();
+
+    await _startForegroundService();
+    _pollComments();
+  }
+
+  void pauseReading() {
+    isPaused = true;
+    _tts.stop();
+    _isSpeakingNow = false;
+    statusMessage = 'বিরতি দেওয়া হয়েছে';
+    notifyListeners();
+  }
+
+  void resumeReading() {
+    isPaused = false;
+    statusMessage = 'কমেন্ট পড়া চলছে...';
+    notifyListeners();
+    _processNextInQueue();
+  }
+
+  void stopReading() {
+    isReading = false;
+    isPaused = false;
+    _pollTimer?.cancel();
+    _tts.stop();
+    _queue.clear();
+    _isSpeakingNow = false;
+    currentSpeaking = null;
+    statusMessage = 'বন্ধ করা হয়েছে';
+    FlutterForegroundTask.stopService();
+    notifyListeners();
+  }
+
+  Future<void> repeatLastComment() async {
+    if (lastSpoken != null && !_isSpeakingNow) {
+      await _speakComment(lastSpoken!);
+    }
+  }
+
+  Future<void> _pollComments() async {
+    if (!isReading || liveChatId == null || accessToken == null) return;
+
+    int nextIntervalMs = 5000;
+    try {
+      final res = await http.post(
+        Uri.parse('$BACKEND_BASE_URL/getLiveChatComments'),
+        headers: {
+          'Authorization': 'Bearer $accessToken',
+          'Content-Type': 'application/json',
+        },
+        body: jsonEncode({
+          'liveChatId': liveChatId,
+          'pageToken': _nextPageToken,
+          'targetLang': outputLanguage == 'bn-BD' ? 'bn' : outputLanguage,
+          'shouldTranslate': translateToBengali,
+        }),
+      );
+
+      if (res.statusCode == 200) {
+        final data = jsonDecode(res.body);
+        _nextPageToken = data['nextPageToken'];
+        nextIntervalMs = data['pollingIntervalMillis'] ?? 5000;
+
+        final List comments = data['comments'] ?? [];
+        for (final raw in comments) {
+          final comment = ChatComment.fromJson(raw);
+          if (_processedIds.contains(comment.id)) continue;
+          _processedIds.add(comment.id);
+          receivedCount++;
+          history.insert(0, comment);
+
+          if (_shouldReadComment(comment)) {
+            _queue.add(comment);
+            _lastMessageText = comment.originalMessage.trim().toLowerCase();
+          } else {
+            comment.status = 'Skipped';
+          }
+        }
+        notifyListeners();
+        _processNextInQueue();
+      }
+    } catch (e) {
+      statusMessage = 'নেটওয়ার্ক সমস্যা, পুনরায় চেষ্টা চলছে...';
+      notifyListeners();
+    }
+
+    if (isReading) {
+      _pollTimer?.cancel();
+      _pollTimer = Timer(Duration(milliseconds: nextIntervalMs), _pollComments);
+    }
+  }
+
+  bool _shouldReadComment(ChatComment c) {
+    if (readSuperChatsOnly && !c.isSuperChat) return false;
+    if (!readSuperChats && c.isSuperChat) return false;
+    if (!readMemberships && c.isMembership) return false;
+    if (blockedUsers.any((u) => c.authorName.toLowerCase() == u.toLowerCase())) {
+      return false;
+    }
+    if (blockedWords.any((w) => c.originalMessage.toLowerCase().contains(w.toLowerCase()))) {
+      return false;
+    }
+    if (skipDuplicates &&
+        _lastMessageText != null &&
+        c.originalMessage.trim().toLowerCase() == _lastMessageText) {
+      return false;
+    }
+    return true;
+  }
+
+  void _processNextInQueue() {
+    if (!isReading || isPaused || _isSpeakingNow || _queue.isEmpty) return;
+    final next = _queue.removeAt(0);
+    _speakComment(next);
+  }
+
+  Future<void> _speakComment(ChatComment c) async {
+    _isSpeakingNow = true;
+    currentSpeaking = c;
+    c.status = 'Speaking';
+    notifyListeners();
+
+    String spokenText;
+    final msg = translateToBengali ? c.translatedMessage : c.originalMessage;
+
+    if (c.isSuperChat) {
+      spokenText = '${c.authorName} সুপার চ্যাট পাঠিয়েছেন${c.superChatAmount != null ? " (${c.superChatAmount})" : ""}। $msg';
+    } else if (c.isMembership) {
+      spokenText = '${c.authorName} নতুন মেম্বারশিপ নিয়েছেন।';
+    } else {
+      spokenText = '${c.authorName} কমেন্ট করেছেন, $msg';
+    }
+
+    String ttsLang = outputLanguage == 'original' ? c.detectedLang : outputLanguage;
+    await _tts.setLanguage(ttsLang == 'unknown' ? 'bn-BD' : ttsLang);
+    await _tts.setSpeechRate(speechRate);
+    await _tts.setPitch(pitch);
+    await _tts.setVolume(volume);
+    await _tts.speak(spokenText);
+  }
+
+  Future<void> _startForegroundService() async {
+    FlutterForegroundTask.init(
+      androidNotificationOptions: AndroidNotificationOptions(
+        channelId: 'bd_live_voice_reader',
+        channelName: 'BD Live Voice Reader',
+        channelDescription: 'লাইভ কমেন্ট পড়ছে',
+        channelImportance: NotificationChannelImportance.LOW,
+        priority: NotificationPriority.LOW,
+      ),
+      iosNotificationOptions: const IOSNotificationOptions(),
+      foregroundTaskOptions: const ForegroundTaskOptions(interval: 5000),
+    );
+    await FlutterForegroundTask.startService(
+      notificationTitle: 'BD LIVE VOICE READER',
+      notificationText: 'ব্যাকগ্রাউন্ডে ইউটিউব লাইভ কমেন্ট পড়া চলছে...',
+    );
+  }
+
+  void updateVoiceSettings({
+    String? lang,
+    bool? translate,
+    double? rate,
+    double? newPitch,
+    double? vol,
+  }) {
+    if (lang != null) outputLanguage = lang;
+    if (translate != null) translateToBengali = translate;
+    if (rate != null) speechRate = rate;
+    if (newPitch != null) pitch = newPitch;
+    if (vol != null) volume = vol;
+    notifyListeners();
+  }
+}
+
+// ============================================================================
+// SCREENS: SPLASH, WELCOME, DASHBOARD, VOICE SETTINGS, HISTORY, HELP
+// ============================================================================
+class SplashScreen extends StatefulWidget {
+  const SplashScreen({super.key});
+  @override
+  State<SplashScreen> createState() => _SplashScreenState();
+}
+
+class _SplashScreenState extends State<SplashScreen> {
+  @override
+  void initState() {
+    super.initState();
+    Future.delayed(const Duration(seconds: 2), () {
+      if (mounted) {
+        Navigator.pushReplacement(
+          context,
+          MaterialPageRoute(builder: (_) => const WelcomeScreen()),
+        );
+      }
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      body: Center(
+        child: Column(
+          mainAxisAlignment: MainAxisAlignment.center,
+          children: const [
+            Icon(Icons.record_voice_over, size: 90, color: Color(0xFF00C853)),
+            SizedBox(height: 16),
+            Text(
+              'BD LIVE VOICE READER',
+              style: TextStyle(fontSize: 26, fontWeight: FontWeight.bold, color: Colors.white),
+            ),
+            SizedBox(height: 8),
+            Text(
+              'আপনার ইউটিউব লাইভের স্মার্ট সহকারী',
+              style: TextStyle(fontSize: 16, color: Colors.white70),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class WelcomeScreen extends StatelessWidget {
+  const WelcomeScreen({super.key});
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      body: Padding(
+        padding: const EdgeInsets.all(24),
+        child: Column(
+          mainAxisAlignment: MainAxisAlignment.center,
+          children: [
+            const Icon(Icons.live_tv_rounded, size: 100, color: Color(0xFF00C853)),
+            const SizedBox(height: 24),
+            const Text(
+              'স্বাগতম!',
+              style: TextStyle(fontSize: 30, fontWeight: FontWeight.bold),
+            ),
+            const SizedBox(height: 12),
+            const Text(
+              'ইউটিউব লাইভের প্রতিটি কমেন্ট বাংলায় স্বয়ংক্রিয়ভাবে শুনে নিন—এমনকি ফোন লক থাকলেও।',
+              textAlign: TextAlign.center,
+              style: TextStyle(fontSize: 16, color: Colors.white70),
+            ),
+            const SizedBox(height: 40),
+            SizedBox(
+              width: double.infinity,
+              height: 54,
+              child: ElevatedButton(
+                style: ElevatedButton.styleFrom(
+                  backgroundColor: const Color(0xFF00C853),
+                  foregroundColor: Colors.black,
+                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
+                ),
+                onPressed: () {
+                  Navigator.pushReplacement(
+                    context,
+                    MaterialPageRoute(builder: (_) => const MainDashboard()),
+                  );
+                },
+                child: const Text('শুরু করুন', style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold)),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class MainDashboard extends StatelessWidget {
+  const MainDashboard({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    final p = context.watch<LiveReaderProvider>();
+
+    return Scaffold(
+      appBar: AppBar(
+        title: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: const [
+            Text('BD LIVE VOICE READER', style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold)),
+            Text('আপনার ইউটিউব লাইভের স্মার্ট সহকারী', style: TextStyle(fontSize: 12, color: Colors.white70)),
+          ],
+        ),
+        actions: [
+          IconButton(
+            icon: const Icon(Icons.help_outline),
+            onPressed: () => Navigator.push(context, MaterialPageRoute(builder: (_) => const HelpScreen())),
+          ),
+        ],
+      ),
+      body: ListView(
+        padding: const EdgeInsets.all(16),
+        children: [
+          // A. YouTube Channel Card
+          _sectionCard(
+            title: 'ইউটিউব চ্যানেল',
+            child: Column(
+              children: [
+                ListTile(
+                  contentPadding: EdgeInsets.zero,
+                  leading: CircleAvatar(
+                    backgroundColor: const Color(0xFF00C853),
+                    backgroundImage: p.channelAvatar.isNotEmpty ? NetworkImage(p.channelAvatar) : null,
+                    child: p.channelAvatar.isEmpty ? const Icon(Icons.person, color: Colors.black) : null,
+                  ),
+                  title: Text(p.isConnected ? p.channelName : 'চ্যানেল সংযুক্ত নয়'),
+                  subtitle: Text(p.statusMessage, style: const TextStyle(color: Colors.white70)),
+                ),
+                const SizedBox(height: 8),
+                SizedBox(
+                  width: double.infinity,
+                  child: ElevatedButton.icon(
+                    icon: const Icon(Icons.link),
+                    label: Text(p.isConnected ? 'লাইভ স্ট্রিম রিফ্রেশ করুন' : 'YouTube সংযুক্ত করুন'),
+                    style: ElevatedButton.styleFrom(
+                      backgroundColor: const Color(0xFF00C853),
+                      foregroundColor: Colors.black,
+                    ),
+                    onPressed: p.isLoading
+                        ? null
+                        : () => p.isConnected ? p.detectActiveLiveStream() : p.connectYouTube(),
+                  ),
+                ),
+              ],
+            ),
+          ),
+
+          // Live Status Stats
+          _sectionCard(
+            title: 'লাইভ স্ট্যাটাস',
+            child: Row(
+              mainAxisAlignment: MainAxisAlignment.spaceAround,
+              children: [
+                _statBadge('প্রাপ্ত কমেন্ট', '${p.receivedCount}'),
+                _statBadge('পড়া হয়েছে', '${p.readCount}'),
+                _statBadge('অবস্থা', p.isReading ? (p.isPaused ? 'বিরতি' : 'চলছে') : 'বন্ধ'),
+              ],
+            ),
+          ),
+
+          // B. Live Reader Controls
+          _sectionCard(
+            title: 'লাইভ রিডার কন্ট্রোল',
+            child: Wrap(
+              spacing: 10,
+              runSpacing: 10,
+              children: [
+                ElevatedButton.icon(
+                  icon: const Icon(Icons.play_arrow),
+                  label: const Text('START READING'),
+                  style: ElevatedButton.styleFrom(backgroundColor: const Color(0xFF00C853), foregroundColor: Colors.black),
+                  onPressed: p.isReading ? null : p.startReading,
+                ),
+                ElevatedButton.icon(
+                  icon: const Icon(Icons.pause),
+                  label: const Text('PAUSE'),
+                  onPressed: (p.isReading && !p.isPaused) ? p.pauseReading : null,
+                ),
+                ElevatedButton.icon(
+                  icon: const Icon(Icons.play_circle),
+                  label: const Text('RESUME'),
+                  onPressed: (p.isReading && p.isPaused) ? p.resumeReading : null,
+                ),
+                ElevatedButton.icon(
+                  icon: const Icon(Icons.stop),
+                  label: const Text('STOP'),
+                  style: ElevatedButton.styleFrom(backgroundColor: Colors.redAccent),
+                  onPressed: p.isReading ? p.stopReading : null,
+                ),
+                OutlinedButton.icon(
+                  icon: const Icon(Icons.replay),
+                  label: const Text('শেষ কমেন্ট আবার শুনুন'),
+                  onPressed: p.repeatLastComment,
+                ),
+              ],
+            ),
+          ),
+
+          if (p.currentSpeaking != null)
+            _sectionCard(
+              title: 'এখন পড়া হচ্ছে',
+              child: Text(
+                '${p.currentSpeaking!.authorName}: ${p.currentSpeaking!.translatedMessage}',
+                style: const TextStyle(fontSize: 16, color: Color(0xFF00E676)),
+              ),
+            ),
+
+          // Quick Navigation to Settings & History
+          Row(
+            children: [
+              Expanded(
+                child: _navButton(context, 'ভয়েস সেটিংস', Icons.settings_voice, const VoiceSettingsScreen()),
+              ),
+              const SizedBox(width: 12),
+              Expanded(
+                child: _navButton(context, 'কমেন্ট হিস্ট্রি', Icons.history, const CommentHistoryScreen()),
+              ),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _sectionCard({required String title, required Widget child}) {
+    return Card(
+      margin: const EdgeInsets.only(bottom: 14),
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+      child: Padding(
+        padding: const EdgeInsets.all(16),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(title, style: const TextStyle(fontSize: 15, fontWeight: FontWeight.bold, color: Color(0xFF00E676))),
+            const SizedBox(height: 10),
+            child,
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _statBadge(String label, String value) {
+    return Column(
+      children: [
+        Text(value, style: const TextStyle(fontSize: 22, fontWeight: FontWeight.bold, color: Colors.white)),
+        Text(label, style: const TextStyle(fontSize: 12, color: Colors.white70)),
+      ],
+    );
+  }
+
+  Widget _navButton(BuildContext context, String label, IconData icon, Widget screen) {
+    return ElevatedButton.icon(
+      style: ElevatedButton.styleFrom(
+        backgroundColor: const Color(0xFF131D3B),
+        padding: const EdgeInsets.symmetric(vertical: 16),
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
+      ),
+      icon: Icon(icon, color: const Color(0xFF00C853)),
+      label: Text(label),
+      onPressed: () => Navigator.push(context, MaterialPageRoute(builder: (_) => screen)),
+    );
+  }
+}
+
+class VoiceSettingsScreen extends StatelessWidget {
+  const VoiceSettingsScreen({super.key});
+  @override
+  Widget build(BuildContext context) {
+    final p = context.watch<LiveReaderProvider>();
+    return Scaffold(
+      appBar: AppBar(title: const Text('ভয়েস ও ফিল্টার সেটিংস')),
+      body: ListView(
+        padding: const EdgeInsets.all(16),
+        children: [
+          DropdownButtonFormField<String>(
+            value: p.outputLanguage,
+            decoration: const InputDecoration(labelText: 'আউটপুট ভাষা'),
+            items: const [
+              DropdownMenuItem(value: 'bn-BD', child: Text('বাংলা (ডিফল্ট)')),
+              DropdownMenuItem(value: 'en-US', child: Text('English')),
+              DropdownMenuItem(value: 'hi-IN', child: Text('हिन्दी')),
+              DropdownMenuItem(value: 'original', child: Text('মূল ভাষা')),
+            ],
+            onChanged: (v) => p.updateVoiceSettings(lang: v),
+          ),
+          SwitchListTile(
+            title: const Text('বাংলায় অনুবাদ করে পড়ুন'),
+            value: p.translateToBengali,
+            onChanged: (v) => p.updateVoiceSettings(translate: v),
+          ),
+          const Divider(),
+          Text('কথার গতি: ${p.speechRate.toStringAsFixed(2)}'),
+          Slider(value: p.speechRate, min: 0.25, max: 1.0, onChanged: (v) => p.updateVoiceSettings(rate: v)),
+          Text('পিচ (Pitch): ${p.pitch.toStringAsFixed(2)}'),
+          Slider(value: p.pitch, min: 0.5, max: 2.0, onChanged: (v) => p.updateVoiceSettings(newPitch: v)),
+          Text('ভলিউম: ${(p.volume * 100).toInt()}%'),
+          Slider(value: p.volume, min: 0.0, max: 1.0, onChanged: (v) => p.updateVoiceSettings(vol: v)),
+        ],
+      ),
+    );
+  }
+}
+
+class CommentHistoryScreen extends StatelessWidget {
+  const CommentHistoryScreen({super.key});
+  @override
+  Widget build(BuildContext context) {
+    final p = context.watch<LiveReaderProvider>();
+    return Scaffold(
+      appBar: AppBar(title: const Text('কমেন্ট হিস্ট্রি')),
+      body: p.history.isEmpty
+          ? const Center(child: Text('এখনো কোনো কমেন্ট পাওয়া যায়নি'))
+          : ListView.builder(
+              itemCount: p.history.length,
+              itemBuilder: (ctx, i) {
+                final c = p.history[i];
+                return Card(
+                  margin: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+                  child: ListTile(
+                    title: Text('${c.authorName} (${c.status})'),
+                    subtitle: Text('মূল: ${c.originalMessage}\nঅনুবাদ: ${c.translatedMessage}'),
+                    trailing: Text(DateFormat('HH:mm:ss').format(c.receivedAt)),
+                  ),
+                );
+              },
+            ),
+    );
+  }
+}
+
+class HelpScreen extends StatelessWidget {
+  const HelpScreen({super.key});
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      appBar: AppBar(title: const Text('সাহায্য ও সেটআপ গাইড')),
+      body: const Padding(
+        padding: EdgeInsets.all(16),
+        child: Text(
+          '১. Google Cloud Console-এ YouTube Data API v3 এবং Cloud Translation API চালু করুন।\n'
+          '২. Firebase Cloud Functions-এ backend/index.js ডিপ্লয় করুন।\n'
+          '৩. Flutter অ্যাপের BACKEND_BASE_URL পরিবর্তন করে আপনার ডিপ্লয় করা URL বসান।\n'
+          '৪. ব্যাকগ্রাউন্ডে কমেন্ট শুনতে ফোনের Battery Optimization বন্ধ করুন।',
+          style: TextStyle(fontSize: 15, height: 1.6),
+        ),
+      ),
+    );
+  }
+}
+
+--------------------------------------------------------------------------------
+6. SETUP, OAUTH & APK BUILD INSTRUCTIONS
+--------------------------------------------------------------------------------
+Step 1: Firebase & Google Cloud Setup
+  1. Create a project at https://console.firebase.google.com/
+  2. Enable Google Sign-In in Firebase Authentication.
+  3. Open Google Cloud Console -> APIs & Services -> Library:
+     - Enable "YouTube Data API v3"
+     - Enable "Cloud Translation API"
+  4. Configure OAuth Consent Screen (add scope: youtube.readonly).
+  5. Add your Android SHA-1 fingerprint in Firebase Project Settings.
+
+Step 2: Deploy Secure Backend
+  cd backend
+  npm install
+  firebase deploy --only functions
+  (Copy the deployed Cloud Function URL into BACKEND_BASE_URL in lib/main.dart)
+
+Step 3: Build & Generate Release APK
+  flutter pub get
+  flutter build apk --release
+  Output APK path: build/app/outputs/flutter-apk/app-release.apk
+================================================================================

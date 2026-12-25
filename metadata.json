@@ -1,0 +1,6 @@
+{
+  "name": "BD Live Voice Reader",
+  "description": "Real-time YouTube live chat reader with auto-translation and natural Bengali text-to-speech playback.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
